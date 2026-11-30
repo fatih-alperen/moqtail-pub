@@ -97,6 +97,7 @@ fn stream(set_id: u64, track: u64, group: u64) -> StreamSnapshot {
     relay_track_id: track,
     group_id: group,
     age_ms: 0,
+    mature: true,
     resent: false,
   }
 }

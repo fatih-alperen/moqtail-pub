@@ -373,7 +373,7 @@ impl AbrAlgorithm for BackpressureAlgorithm {
         .filter(|set| is_own_set(set) && set.active && !set.members.is_empty())
         .any(|set| {
           let rung = (before + 1).min(set.members.len() - 1);
-          input.open_streams_at_track(set.id, set.members[rung].1) > 0
+          input.open_streams_at_track_all(set.id, set.members[rung].1) > 0
         });
 
     match input.reason {

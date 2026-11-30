@@ -345,6 +345,11 @@ pub struct StreamSnapshot {
   /// A stream that finished and is only draining its last Object is still
   /// open in this sense, which is the point: it still occupies the pipeline.
   pub age_ms: u64,
+  /// Whether the stream has been counted long enough to be depth: its first
+  /// bytes went out at least one path minimum RTT ago. A younger stream is
+  /// in its normal propagation delay, not necessarily behind, so counting it
+  /// would make a long-RTT path look congested.
+  pub mature: bool,
   /// The stream was opened to re-send a group an earlier decision overtook,
   /// not to carry new media. Such a stream is the consequence of a downshift,
   /// so a depth that counted it would let the downshift report itself as new
@@ -388,21 +393,40 @@ impl AbrInput<'_> {
     }
   }
 
-  /// Live forwarding streams on one set, including one still draining its
-  /// last Object and any opened to re-send an overtaken group.
+  /// Counted forwarding streams on one set: mature, including one still
+  /// draining its last Object and any opened to re-send an overtaken group.
+  /// A stream younger than one path minimum RTT is not counted.
   pub fn open_streams(&self, set_id: u64) -> u64 {
     self
       .streams
       .iter()
-      .filter(|stream| stream.set_id == set_id)
+      .filter(|stream| stream.set_id == set_id && stream.mature)
       .count() as u64
   }
 
-  /// Live streams carrying `relay_track_id` on `set_id`: how much of the
-  /// pipeline is occupied at one particular quality. A stream opened to
-  /// re-send an overtaken group does not count, because that delivery is what
-  /// a decision caused, not what the network is doing.
+  /// Counted streams carrying `relay_track_id` on `set_id`: how much of the
+  /// pipeline is occupied at one particular quality. A stream younger than one
+  /// path minimum RTT is not counted, and neither is one opened to re-send an
+  /// overtaken group: that delivery is what a decision caused, not what the
+  /// network is doing.
   pub fn open_streams_at_track(&self, set_id: u64, relay_track_id: u64) -> u64 {
+    self
+      .streams
+      .iter()
+      .filter(|stream| {
+        stream.set_id == set_id
+          && stream.relay_track_id == relay_track_id
+          && stream.mature
+          && !stream.resent
+      })
+      .count() as u64
+  }
+
+  /// Every ordinary stream carrying `relay_track_id` on `set_id`, including
+  /// one younger than the minimum RTT. A young stream is not depth yet, but it
+  /// still occupies the rung: climbing onto that rung would put the next
+  /// group's stream beside it.
+  pub fn open_streams_at_track_all(&self, set_id: u64, relay_track_id: u64) -> u64 {
     self
       .streams
       .iter()
@@ -601,6 +625,7 @@ mod tests {
       relay_track_id,
       group_id,
       age_ms,
+      mature: true,
       resent: false,
     }
   }
@@ -705,6 +730,29 @@ mod tests {
     assert_eq!(input.oldest_stream_age_ms(1), 240);
     assert_eq!(input.oldest_stream_age_ms(2), 0, "no streams, no age");
     assert_eq!(input.open_groups(1), vec![8, 9]);
+  }
+
+  #[test]
+  fn a_stream_younger_than_the_path_minimum_is_not_depth() {
+    let young = StreamSnapshot {
+      mature: false,
+      ..stream(1, 10, 8, 0)
+    };
+    let streams = [young, stream(1, 10, 7, 20)];
+    let sets = [set(1)];
+    let input = input_with(&streams, &sets);
+
+    assert_eq!(
+      input.open_streams(1),
+      1,
+      "only the stream past its minimum RTT is counted"
+    );
+    assert_eq!(input.open_streams_at_track(1, 10), 1);
+    assert_eq!(
+      input.open_streams_at_track_all(1, 10),
+      2,
+      "a young stream still occupies the rung even though it is not depth"
+    );
   }
 
   #[test]

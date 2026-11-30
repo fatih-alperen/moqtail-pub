@@ -73,6 +73,7 @@ fn streams(entries: &[(u64, u64)]) -> Vec<StreamSnapshot> {
         relay_track_id: set_id * 10,
         group_id: index,
         age_ms: 0,
+        mature: true,
         resent: false,
       });
     }

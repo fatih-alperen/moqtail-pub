@@ -556,6 +556,7 @@ impl MOQTClient {
           "open_stream |  wrote to stream ({}) connection_id: {}",
           stream_key, self.connection_id
         );
+        self.ssts.on_stream_first_write(&stream_key.stream_id).await;
       }
       Err(e) => {
         error!(

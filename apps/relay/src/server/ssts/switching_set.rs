@@ -190,6 +190,10 @@ pub struct OpenStream {
   pub group_id: u64,
   /// `now_ms` as the host counted it when the stream opened.
   pub opened_at_ms: u64,
+  /// `now_ms` as the host counted it when the stream's header reached the
+  /// transport, or `None` if it has not been written yet. Depth starts one
+  /// minimum RTT after this instant.
+  pub first_write_at_ms: Option<u64>,
   /// Opened to re-send a group an earlier decision overtook, rather than to
   /// carry new media.
   pub resent: bool,
@@ -233,7 +237,8 @@ impl SwitchingSetManager {
 
   /// A forwarding stream opened for the set this relay track belongs to, at
   /// `now_ms` on the host's monotonic clock. A track in no set is not tracked:
-  /// there is no switching decision for it to be evidence about.
+  /// there is no switching decision for it to be evidence about. The depth
+  /// clock does not start until `note_stream_first_write`.
   pub fn note_stream_opened(&mut self, stream_id: &StreamId, now_ms: u64) {
     let Some(&set_id) = self.relay_track_to_set.get(&stream_id.relay_track_id) else {
       return;
@@ -249,9 +254,19 @@ impl SwitchingSetManager {
         relay_track_id: stream_id.relay_track_id,
         group_id,
         opened_at_ms: now_ms,
+        first_write_at_ms: None,
         resent,
       },
     );
+  }
+
+  /// The stream's header reached the transport at `now_ms`. This is the
+  /// instant the depth clock starts; the first ACK cannot arrive before one
+  /// minimum RTT has passed.
+  pub fn note_stream_first_write(&mut self, stream_id: &StreamId, now_ms: u64) {
+    if let Some(live) = self.open_streams.get_mut(stream_id) {
+      live.first_write_at_ms = Some(now_ms);
+    }
   }
 
   /// A forwarding stream ended, by finishing, being reset or being stopped by
@@ -337,7 +352,7 @@ impl SwitchingSetManager {
 
   /// The live streams of every set that still exists, as the algorithms see
   /// them, with ages measured against `now_ms`.
-  pub fn stream_table(&self, now_ms: u64) -> Vec<StreamSnapshot> {
+  pub fn stream_table(&self, now_ms: u64, min_rtt_ms: u64) -> Vec<StreamSnapshot> {
     let mut table: Vec<StreamSnapshot> = self
       .open_streams
       .values()
@@ -347,6 +362,9 @@ impl SwitchingSetManager {
         relay_track_id: stream.relay_track_id,
         group_id: stream.group_id,
         age_ms: now_ms.saturating_sub(stream.opened_at_ms),
+        mature: stream
+          .first_write_at_ms
+          .is_some_and(|first| now_ms >= first.saturating_add(min_rtt_ms)),
         resent: stream.resent,
       })
       .collect();
@@ -1051,7 +1069,7 @@ mod tests {
     manager.note_stream_opened(&first, 1000);
     manager.note_stream_opened(&second, 1100);
 
-    let table = manager.stream_table(1500);
+    let table = manager.stream_table(1500, 0);
     assert_eq!(table.len(), 2);
     // Oldest first, and the age is how long the stream has been open rather
     // than the moment it opened: the algorithms compare ages, and the host's
@@ -1067,14 +1085,41 @@ mod tests {
     assert_eq!(table[0].relay_track_id, 42);
 
     manager.note_stream_closed(&first);
-    assert_eq!(manager.stream_table(1600).len(), 1);
+    assert_eq!(manager.stream_table(1600, 0).len(), 1);
     // Closing twice is what a stream that finished and was then reset looks
     // like from two paths; it cannot invent a negative stream.
     manager.note_stream_closed(&first);
-    assert_eq!(manager.stream_table(1600).len(), 1);
+    assert_eq!(manager.stream_table(1600, 0).len(), 1);
 
     manager.note_stream_closed(&second);
-    assert!(manager.stream_table(1600).is_empty());
+    assert!(manager.stream_table(1600, 0).is_empty());
+  }
+
+  #[test]
+  fn depth_starts_after_the_first_write_plus_min_rtt() {
+    let mut manager = SwitchingSetManager::new();
+    let track = make_track("ns", "t");
+    assign(&mut manager, &track, 42, 7, 100);
+    let stream = StreamId::new_subgroup(42, 1, Some(0));
+
+    manager.note_stream_opened(&stream, 1_000);
+    assert!(
+      !manager.stream_table(1_100, 200)[0].mature,
+      "an opened stream has not sent anything yet"
+    );
+
+    manager.note_stream_first_write(&stream, 1_200);
+    assert!(
+      !manager.stream_table(1_399, 200)[0].mature,
+      "one millisecond before the minimum RTT is still propagation delay"
+    );
+    assert!(
+      manager.stream_table(1_400, 200)[0].mature,
+      "at one minimum RTT the stream starts counting"
+    );
+
+    manager.note_stream_closed(&stream);
+    assert!(manager.stream_table(1_500, 200).is_empty());
   }
 
   #[test]
@@ -1082,7 +1127,7 @@ mod tests {
     let mut manager = SwitchingSetManager::new();
     let stream = StreamId::new_subgroup(99, 1, Some(0));
     manager.note_stream_opened(&stream, 0);
-    assert!(manager.stream_table(1000).is_empty());
+    assert!(manager.stream_table(1000, 0).is_empty());
   }
 
   #[test]
@@ -1094,14 +1139,14 @@ mod tests {
     assign(&mut manager, &track, 42, 7, 100);
     let stream = StreamId::new_subgroup(42, 1, Some(0));
     manager.note_stream_opened(&stream, 0);
-    assert_eq!(manager.stream_table(0).len(), 1);
+    assert_eq!(manager.stream_table(0, 0).len(), 1);
 
     manager.remove(&track);
-    assert!(manager.stream_table(0).is_empty());
+    assert!(manager.stream_table(0, 0).is_empty());
 
     assign(&mut manager, &track, 42, 7, 100);
     assert!(
-      manager.stream_table(0).is_empty(),
+      manager.stream_table(0, 0).is_empty(),
       "a reused set id starts with the depth it actually has"
     );
   }
@@ -1254,7 +1299,7 @@ mod tests {
     let first = StreamId::new_subgroup(42, 3, Some(0));
     manager.note_stream_opened(&first, 1000);
     assert!(
-      !manager.stream_table(1100)[0].resent,
+      !manager.stream_table(1100, 0)[0].resent,
       "an ordinary delivery is not a re-send"
     );
     manager.note_stream_closed(&first);
@@ -1263,7 +1308,7 @@ mod tests {
     let again = StreamId::new_subgroup(42, 3, Some(1));
     manager.note_stream_opened(&again, 2000);
     assert!(
-      manager.stream_table(2100)[0].resent,
+      manager.stream_table(2100, 0)[0].resent,
       "a stream opened for an overtaken group re-sends media"
     );
 
@@ -1271,7 +1316,7 @@ mod tests {
     let third = StreamId::new_subgroup(42, 4, Some(0));
     manager.note_stream_opened(&third, 3000);
     assert!(
-      !manager.stream_table(3100)[0].resent,
+      !manager.stream_table(3100, 0)[0].resent,
       "the next group is new media, not a re-send"
     );
   }
@@ -1306,7 +1351,7 @@ mod tests {
     let resent = StreamId::new_subgroup(1, 5, Some(0));
     manager.note_stream_opened(&resent, 2000);
     assert!(
-      manager.stream_table(2100)[0].resent,
+      manager.stream_table(2100, 0)[0].resent,
       "the re-send's stream is reported as a re-send"
     );
 

@@ -189,8 +189,9 @@ async fn decide(
   // schedule in wall-clock terms (the oracle's trace t0): its own now_ms is
   // monotonic and means nothing outside this process.
   let now_unix_ms = client.ssts.now_unix_ms();
+  let min_rtt_ms = client.connection.min_rtt_ms();
   let (sets, streams): (Vec<SetSnapshot>, Vec<StreamSnapshot>) =
-    client.ssts.decision_snapshot(now_ms).await;
+    client.ssts.decision_snapshot(now_ms, min_rtt_ms).await;
   if sets.is_empty() {
     return;
   }

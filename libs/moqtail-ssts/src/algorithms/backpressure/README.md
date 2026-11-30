@@ -48,6 +48,14 @@ belong to a quality already rejected; streams opened to re-send an overtaken
 group are the relay's own doing. Both exclusions are load-bearing, or the
 recovery from a downshift looks like the congestion it was meant to fix.
 
+A stream enters the depth only one path minimum RTT after its header was
+handed to the transport. Younger than that it is still inside normal
+propagation delay, not necessarily behind; counting it would make a long-RTT
+path read as congested. The last byte is still held until its ACK, so a queue
+that keeps the stream alive stays visible. The delay starts at the first
+write, not at stream creation, because a stream waiting to be written is not
+on the path yet.
+
 The climb is also held while an old stream is still open at the rung above:
 climbing onto it would make the next group's stream the second one there and
 the monitor would read the climb itself as congestion.
