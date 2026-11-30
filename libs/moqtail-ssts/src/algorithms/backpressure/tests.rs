@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use super::set_upshift_streak;
+use super::{adaptive_monitor_reads, set_upshift_streak};
 use crate::AbrAlgorithm;
 use crate::AbrInput;
 use crate::DecisionReason;
@@ -134,6 +134,7 @@ fn input<'a>(
     group_id,
     bandwidth_estimate_kbps: 0,
     configured_cap_kbps: 0,
+    min_rtt_ms: 0,
     sets,
     reason,
     now_ms: 0,
@@ -764,6 +765,7 @@ fn a_stream_timeout_is_not_a_reading() {
     group_id: 40,
     bandwidth_estimate_kbps: 0,
     configured_cap_kbps: 0,
+    min_rtt_ms: 0,
     sets: &sets,
     reason: DecisionReason::StreamTimeout,
     now_ms: 0,
@@ -1493,4 +1495,23 @@ fn a_signalled_zero_uses_the_draft_defaults_not_the_operator_rails() {
     5,
     "rho 0 -> 25 %, U_min 0 -> 2, U_max 0 -> unbounded"
   );
+}
+
+#[test]
+fn monitor_patience_tracks_the_path_rtt_in_object_periods() {
+  // One Object is ~33 ms at the testbed cadence. The window is the RTT in
+  // those units, clamped to 2..5, and the operator's value is a floor.
+  assert_eq!(adaptive_monitor_reads(21, 2), 2, "short RTT: two readings");
+  assert_eq!(
+    adaptive_monitor_reads(120, 2),
+    4,
+    "~120 ms RTT: four readings"
+  );
+  assert_eq!(
+    adaptive_monitor_reads(201, 2),
+    5,
+    "~200 ms RTT: five readings"
+  );
+  assert_eq!(adaptive_monitor_reads(0, 3), 3, "no sample: keep the floor");
+  assert_eq!(adaptive_monitor_reads(120, 6), 6, "operator floor wins");
 }

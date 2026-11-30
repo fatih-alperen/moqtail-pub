@@ -56,7 +56,7 @@ the monitor would read the climb itself as congestion.
 
 Operator keys, read once per connection:
 
-- `backpressure.reads` — mid-group monitor patience, default 2
+- `backpressure.reads` — floor for the adaptive mid-group monitor patience, default 2
 - `backpressure.rho` — default probing risk tolerance
 - `backpressure.umin` / `backpressure.umax` — default rails
 

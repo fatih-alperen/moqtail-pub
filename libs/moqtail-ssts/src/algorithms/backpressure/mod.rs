@@ -59,10 +59,10 @@
 //! downshifts alone and ends the exploration. The mid-group reading is not:
 //! a single deep sample is the normal handoff overlap, the new group's stream
 //! open while the previous one's FIN-ACK is still in flight, so the monitor
-//! waits for
-//! `DOWNSHIFT_SUBGROUP_READS` consecutive congested samples — and a reading
-//! that does not fire touches nothing, least of all the clean streak the
-//! climb counts on. The streak re-arms when it fires, so one burst cannot
+//! waits for a window of consecutive congested samples. The window is the
+//! path's minimum RTT in Object periods, clamped to two through five readings:
+//! a short path pays two, a ~200 ms path pays five. A reading that does not
+//! fire touches nothing, least of all the clean streak the climb counts on. The streak re-arms when it fires, so one burst cannot
 //! walk the ladder tick by tick, and a fired downshift costs a full fresh
 //! clean streak before the climb resumes. Upshifts belong to the boundary
 //! alone — the moment the relay's forward gate is waiting to record that
@@ -149,8 +149,9 @@ impl AbrAlgorithmFactory for BackpressureAlgorithmFactory {
 /// How the climb is priced, and the rails around it.
 #[derive(Debug, Clone, Copy)]
 pub struct BackpressureParams {
-  /// Consecutive mid-group readings at the downshift depth before the monitor
-  /// acts. One is a reaction to a single sample; the default asks for the pattern.
+  /// The operator's floor for the consecutive mid-group readings at the
+  /// downshift depth. The monitor scales its window with the path's minimum
+  /// RTT in Object periods; this value can only raise it.
   pub monitor_reads: u32,
   /// The mechanism: probing risk tolerance in `(0.0, 1.0]`. `U(k)` is the
   /// relative bitrate jump of the step divided by this, so a larger value
@@ -249,6 +250,9 @@ pub struct BackpressureAlgorithm {
   /// The cap on the priced wait, signalled by the subscriber or set by the
   /// operator.
   u_max: Option<u64>,
+  /// The operator's monitor patience, used as the floor for the adaptive
+  /// window.
+  configured_reads: u32,
   /// The set whose ladder the current tier belongs to, and the nominal rate of
   /// the track selected last. A later membership change remaps the tier to the
   /// highest rung at or below this rate instead of letting the index point at
@@ -267,6 +271,7 @@ impl BackpressureAlgorithm {
       rho: BackpressureParams::DEFAULT_RHO,
       u_min: Some(BackpressureParams::DEFAULT_U_MIN),
       u_max: None,
+      configured_reads: BackpressureParams::default().monitor_reads,
       last_set_id: None,
       last_selected_rate_kbps: None,
     }
@@ -291,6 +296,7 @@ impl BackpressureAlgorithm {
       rho: BackpressureParams::DEFAULT_RHO,
       u_min: Some(BackpressureParams::DEFAULT_U_MIN),
       u_max: None,
+      configured_reads: BackpressureParams::default().monitor_reads,
       last_set_id: None,
       last_selected_rate_kbps: None,
     }
@@ -305,6 +311,7 @@ impl BackpressureAlgorithm {
       rho: params.rho,
       u_min: params.u_min,
       u_max: params.u_max,
+      configured_reads: params.monitor_reads,
       last_set_id: None,
       last_selected_rate_kbps: None,
     }
@@ -322,8 +329,23 @@ impl Default for BackpressureAlgorithm {
   }
 }
 
+/// How many consecutive mid-group depth samples the monitor needs. One Object
+/// is about 33 ms at the testbed's cadence, so the window grows with the
+/// path's RTT in those units: 2 readings at a short RTT, 4 at ~120 ms RTT,
+/// 5 at ~200 ms RTT. The operator setting is a floor.
+fn adaptive_monitor_reads(min_rtt_ms: u64, configured: u32) -> u32 {
+  if min_rtt_ms == 0 {
+    return configured.max(1);
+  }
+  let from_rtt = (min_rtt_ms.div_ceil(33)).clamp(2, 5) as u32;
+  configured.max(from_rtt)
+}
+
 impl AbrAlgorithm for BackpressureAlgorithm {
   fn decide(&mut self, input: &AbrInput) -> Selection {
+    let reads = adaptive_monitor_reads(input.min_rtt_ms, self.configured_reads);
+    self.ladder.set_monitor_reads(reads);
+
     let max_index = input
       .sets
       .iter()

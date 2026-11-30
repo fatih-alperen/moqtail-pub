@@ -292,6 +292,9 @@ pub struct AbrInput<'a> {
   pub bandwidth_estimate_kbps: u64,
   /// The operator's hard cap in kbps, or `0` when uncapped.
   pub configured_cap_kbps: u64,
+  /// The path's minimum RTT in ms, or 0 before the first sample. Algorithms
+  /// that adapt their evidence window to the path read this; others ignore it.
+  pub min_rtt_ms: u64,
   /// The sets assigned to this algorithm, in the order the host holds them.
   /// Empty means the connection currently has no switching sets.
   pub sets: &'a [SetSnapshot],
@@ -611,6 +614,7 @@ mod tests {
       group_id: 9,
       bandwidth_estimate_kbps: 0,
       configured_cap_kbps: 0,
+      min_rtt_ms: 0,
       reason: DecisionReason::GroupBoundary,
       now_ms: 1000,
       now_unix_ms: 1000,

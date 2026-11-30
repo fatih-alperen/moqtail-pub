@@ -45,6 +45,7 @@ fn input<'a>(group_id: u64, now_ms: u64, sets: &'a [SetSnapshot]) -> AbrInput<'a
     group_id,
     bandwidth_estimate_kbps: 0,
     configured_cap_kbps: 0,
+    min_rtt_ms: 0,
     reason: DecisionReason::GroupBoundary,
     now_ms,
     now_unix_ms: now_ms,

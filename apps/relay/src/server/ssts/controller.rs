@@ -196,6 +196,7 @@ async fn decide(
   }
 
   let bandwidth_estimate_kbps = client.connection.bandwidth_estimate_kbps();
+  let min_rtt_ms = client.connection.min_rtt_ms();
   let configured_cap_kbps = AppConfig::load().write_kbps_limit;
   // The estimate every algorithm is being handed, on one line, whether or not
   // the algorithm reads it: an algorithm that switches on stream depth says
@@ -231,6 +232,7 @@ async fn decide(
       group_id,
       bandwidth_estimate_kbps,
       configured_cap_kbps,
+      min_rtt_ms,
       reason,
       now_ms,
       now_unix_ms,

@@ -95,6 +95,12 @@ impl LadderState {
     state
   }
 
+  /// Set the monitor patience for the next reading. A changed patience keeps
+  /// the current streak: it is evidence already observed, not a new window.
+  pub(crate) fn set_monitor_reads(&mut self, reads: u32) {
+    self.monitor_reads = reads.max(1);
+  }
+
   /// The tier to serve.
   pub(crate) fn tier(&self) -> usize {
     self.current_index

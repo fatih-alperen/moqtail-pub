@@ -42,6 +42,7 @@ fn budget_is_the_stricter_of_estimate_and_cap() {
     group_id: 0,
     bandwidth_estimate_kbps: estimate,
     configured_cap_kbps: cap,
+    min_rtt_ms: 0,
     reason: DecisionReason::GroupBoundary,
     now_ms: 0,
     now_unix_ms: 0,
