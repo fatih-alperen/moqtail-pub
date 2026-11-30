@@ -48,7 +48,7 @@ belong to a quality already rejected; streams opened to re-send an overtaken
 group are the relay's own doing. Both exclusions are load-bearing, or the
 recovery from a downshift looks like the congestion it was meant to fix.
 
-A stream enters the depth only one path minimum RTT after its header was
+A stream enters the depth only half a path minimum RTT after its header was
 handed to the transport. Younger than that it is still inside normal
 propagation delay, not necessarily behind; counting it would make a long-RTT
 path read as congested. The last byte is still held until its ACK, so a queue

@@ -191,8 +191,8 @@ pub struct OpenStream {
   /// `now_ms` as the host counted it when the stream opened.
   pub opened_at_ms: u64,
   /// `now_ms` as the host counted it when the stream's header reached the
-  /// transport, or `None` if it has not been written yet. Depth starts one
-  /// minimum RTT after this instant.
+  /// transport, or `None` if it has not been written yet. Depth starts half
+  /// a minimum RTT after this instant.
   pub first_write_at_ms: Option<u64>,
   /// Opened to re-send a group an earlier decision overtook, rather than to
   /// carry new media.
@@ -261,8 +261,8 @@ impl SwitchingSetManager {
   }
 
   /// The stream's header reached the transport at `now_ms`. This is the
-  /// instant the depth clock starts; the first ACK cannot arrive before one
-  /// minimum RTT has passed.
+  /// instant the depth clock starts; the first ACK cannot arrive before half
+  /// a minimum RTT has passed.
   pub fn note_stream_first_write(&mut self, stream_id: &StreamId, now_ms: u64) {
     if let Some(live) = self.open_streams.get_mut(stream_id) {
       live.first_write_at_ms = Some(now_ms);
@@ -364,7 +364,7 @@ impl SwitchingSetManager {
         age_ms: now_ms.saturating_sub(stream.opened_at_ms),
         mature: stream
           .first_write_at_ms
-          .is_some_and(|first| now_ms >= first.saturating_add(min_rtt_ms)),
+          .is_some_and(|first| now_ms >= first.saturating_add(min_rtt_ms / 2)),
         resent: stream.resent,
       })
       .collect();
@@ -1096,7 +1096,7 @@ mod tests {
   }
 
   #[test]
-  fn depth_starts_after_the_first_write_plus_min_rtt() {
+  fn depth_starts_after_the_first_write_plus_half_min_rtt() {
     let mut manager = SwitchingSetManager::new();
     let track = make_track("ns", "t");
     assign(&mut manager, &track, 42, 7, 100);
@@ -1110,12 +1110,12 @@ mod tests {
 
     manager.note_stream_first_write(&stream, 1_200);
     assert!(
-      !manager.stream_table(1_399, 200)[0].mature,
-      "one millisecond before the minimum RTT is still propagation delay"
+      !manager.stream_table(1_299, 200)[0].mature,
+      "one millisecond before half the minimum RTT is still propagation delay"
     );
     assert!(
-      manager.stream_table(1_400, 200)[0].mature,
-      "at one minimum RTT the stream starts counting"
+      manager.stream_table(1_300, 200)[0].mature,
+      "at half the minimum RTT the stream starts counting"
     );
 
     manager.note_stream_closed(&stream);

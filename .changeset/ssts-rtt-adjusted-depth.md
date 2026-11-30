@@ -4,7 +4,7 @@
 'moqtail': minor
 ---
 
-Delay a forwarding stream's contribution to backpressure depth until one path
+Delay a forwarding stream's contribution to backpressure depth until half a path
 minimum RTT after its header was written. The ACK-side stop is unchanged, so a
 queued stream still counts; the delayed start only removes propagation delay
 from the interval. This keeps the depth evidence on a long-RTT path from being

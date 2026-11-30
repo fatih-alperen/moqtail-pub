@@ -266,7 +266,7 @@ impl SstsState {
   }
 
   /// The stream's first bytes reached the transport. This starts the depth
-  /// clock: the stream is only counted after one minimum RTT, so propagation
+  /// clock: the stream is only counted after half a minimum RTT, so propagation
   /// delay does not read as queue.
   pub async fn on_stream_first_write(&self, stream_id: &StreamId) {
     let now_ms = self.now_ms();

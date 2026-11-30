@@ -341,7 +341,7 @@ impl TransportConnection {
   }
 
   /// The path's minimum RTT in ms, 0 before the first sample. The depth
-  /// clock delays a stream by this much: propagation delay is not queue.
+  /// clock delays a stream by half of this: propagation delay is not queue.
   pub fn min_rtt_ms(&self) -> u64 {
     let stats = self.quic().stats();
     let rtt = if stats.path.min_rtt.is_zero() {

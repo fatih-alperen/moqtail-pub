@@ -346,7 +346,7 @@ pub struct StreamSnapshot {
   /// open in this sense, which is the point: it still occupies the pipeline.
   pub age_ms: u64,
   /// Whether the stream has been counted long enough to be depth: its first
-  /// bytes went out at least one path minimum RTT ago. A younger stream is
+  /// bytes went out at least half a path minimum RTT ago. A younger stream is
   /// in its normal propagation delay, not necessarily behind, so counting it
   /// would make a long-RTT path look congested.
   pub mature: bool,
@@ -395,7 +395,7 @@ impl AbrInput<'_> {
 
   /// Counted forwarding streams on one set: mature, including one still
   /// draining its last Object and any opened to re-send an overtaken group.
-  /// A stream younger than one path minimum RTT is not counted.
+  /// A stream younger than half a path minimum RTT is not counted.
   pub fn open_streams(&self, set_id: u64) -> u64 {
     self
       .streams
@@ -406,7 +406,7 @@ impl AbrInput<'_> {
 
   /// Counted streams carrying `relay_track_id` on `set_id`: how much of the
   /// pipeline is occupied at one particular quality. A stream younger than one
-  /// path minimum RTT is not counted, and neither is one opened to re-send an
+  /// half a path minimum RTT is not counted, and neither is one opened to re-send an
   /// overtaken group: that delivery is what a decision caused, not what the
   /// network is doing.
   pub fn open_streams_at_track(&self, set_id: u64, relay_track_id: u64) -> u64 {
@@ -423,7 +423,7 @@ impl AbrInput<'_> {
   }
 
   /// Every ordinary stream carrying `relay_track_id` on `set_id`, including
-  /// one younger than the minimum RTT. A young stream is not depth yet, but it
+  /// one younger than half the minimum RTT. A young stream is not depth yet, but it
   /// still occupies the rung: climbing onto that rung would put the next
   /// group's stream beside it.
   pub fn open_streams_at_track_all(&self, set_id: u64, relay_track_id: u64) -> u64 {
@@ -745,7 +745,7 @@ mod tests {
     assert_eq!(
       input.open_streams(1),
       1,
-      "only the stream past its minimum RTT is counted"
+      "only the stream past half its minimum RTT is counted"
     );
     assert_eq!(input.open_streams_at_track(1, 10), 1);
     assert_eq!(
