@@ -344,6 +344,8 @@ pub struct StreamSnapshot {
   /// How long the stream has been open, in ms: `now_ms - when it opened`.
   /// A stream that finished and is only draining its last Object is still
   /// open in this sense, which is the point: it still occupies the pipeline.
+  /// The host may omit a recent FIN tail from depth for one path minimum RTT;
+  /// such a stream does not appear in this table while it is hidden.
   pub age_ms: u64,
   /// The stream was opened to re-send a group an earlier decision overtook,
   /// not to carry new media. Such a stream is the consequence of a downshift,

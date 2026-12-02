@@ -255,10 +255,14 @@ impl SstsState {
   /// Both come from one read of the manager, so a set cannot appear between the
   /// two reads and show up without its streams. They are copies: no algorithm
   /// runs while a lock is held.
-  pub async fn decision_snapshot(&self, now_ms: u64) -> (Vec<SetSnapshot>, Vec<StreamSnapshot>) {
+  pub async fn decision_snapshot(
+    &self,
+    now_ms: u64,
+    min_rtt_ms: u64,
+  ) -> (Vec<SetSnapshot>, Vec<StreamSnapshot>) {
     let manager = self.switching_sets.read().await;
     let sets: Vec<SetSnapshot> = manager.sets.values().map(SetSnapshot::from).collect();
-    (sets, manager.stream_table(now_ms))
+    (sets, manager.stream_table(now_ms, min_rtt_ms))
   }
 
   /// A forwarding stream started for this relay track. No-op when the track is
@@ -274,6 +278,18 @@ impl SstsState {
       .write()
       .await
       .note_stream_opened(stream_id, now_ms);
+  }
+
+  /// The stream has written its FIN and is waiting for the peer to acknowledge
+  /// it. The host hides that tail from depth for one minimum RTT, so the
+  /// FIN-ACK overlap of a healthy handoff is not read as queue.
+  pub async fn on_stream_fin_written(&self, stream_id: &StreamId) {
+    let now_ms = self.now_ms();
+    self
+      .switching_sets
+      .write()
+      .await
+      .note_stream_fin_written(stream_id, now_ms);
   }
 
   /// A forwarding stream of this relay track ended: finished, reset, or
@@ -445,7 +461,7 @@ mod tests {
     let client = setup_advertising(Some(&[0]));
     let state = SstsState::new(&client, &[0]);
 
-    let (sets, streams) = state.decision_snapshot(state.now_ms()).await;
+    let (sets, streams) = state.decision_snapshot(state.now_ms(), 0).await;
     assert!(sets.is_empty() && streams.is_empty());
 
     let track = moqtail::model::data::full_track_name::FullTrackName::new(
@@ -462,7 +478,7 @@ mod tests {
     let stream = crate::server::stream_id::StreamId::new_subgroup(42, 3, Some(0));
     state.on_stream_opened(&stream).await;
 
-    let (sets, streams) = state.decision_snapshot(state.now_ms()).await;
+    let (sets, streams) = state.decision_snapshot(state.now_ms(), 0).await;
     assert_eq!(sets.len(), 1);
     assert_eq!(sets[0].id, 7);
     assert_eq!(sets[0].members, vec![(1000, 42)]);
@@ -473,7 +489,7 @@ mod tests {
     assert!(!streams[0].resent, "an ordinary delivery is not a re-send");
 
     state.on_stream_closed(&stream).await;
-    let (_, streams) = state.decision_snapshot(state.now_ms()).await;
+    let (_, streams) = state.decision_snapshot(state.now_ms(), 0).await;
     assert!(streams.is_empty(), "a drained set reports no streams");
   }
 

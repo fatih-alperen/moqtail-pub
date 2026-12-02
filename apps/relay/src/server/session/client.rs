@@ -584,6 +584,7 @@ impl MOQTClient {
   // Remove the stream from the map and finish it
   // if the stream is found, return true, else false
   pub async fn close_stream(&self, stream_key: &SendStreamKey) -> Result<bool> {
+    self.ssts.on_stream_fin_written(&stream_key.stream_id).await;
     // Taken without releasing the slot: the stream stays counted against its
     // switching set until it has actually finished or been reset below, so the
     // set's depth reflects the bandwidth the stream is still occupying.

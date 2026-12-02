@@ -340,6 +340,19 @@ impl TransportConnection {
     }
   }
 
+  /// The path's minimum RTT in ms, 0 before the first sample. The switching
+  /// host uses it to keep a completed stream's FIN-ACK tail out of depth for
+  /// one minimum RTT.
+  pub fn min_rtt_ms(&self) -> u64 {
+    let stats = self.quic().stats();
+    let rtt = if stats.path.min_rtt.is_zero() {
+      self.quic().rtt()
+    } else {
+      stats.path.min_rtt
+    };
+    u64::try_from(rtt.as_micros()).unwrap_or(u64::MAX) / 1000
+  }
+
   /// The QUIC connection's statistics: RTT, congestion window, losses and bytes.
   pub fn quic_stats(&self) -> quinn::ConnectionStats {
     self.quic().stats()

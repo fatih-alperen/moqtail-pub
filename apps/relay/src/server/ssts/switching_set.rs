@@ -190,6 +190,9 @@ pub struct OpenStream {
   pub group_id: u64,
   /// `now_ms` as the host counted it when the stream opened.
   pub opened_at_ms: u64,
+  /// `now_ms` as the host counted it when the stream's FIN was written, or
+  /// `None` while it is still producing media.
+  pub fin_written_at_ms: Option<u64>,
   /// Opened to re-send a group an earlier decision overtook, rather than to
   /// carry new media.
   pub resent: bool,
@@ -249,9 +252,20 @@ impl SwitchingSetManager {
         relay_track_id: stream_id.relay_track_id,
         group_id,
         opened_at_ms: now_ms,
+        fin_written_at_ms: None,
         resent,
       },
     );
+  }
+
+  /// The stream has written its FIN at `now_ms`. A recently finished stream
+  /// is still waiting for its FIN-ACK; that tail is the handoff overlap, not
+  /// queue, so the host hides it from depth for one minimum RTT unless the set
+  /// already has three open streams.
+  pub fn note_stream_fin_written(&mut self, stream_id: &StreamId, now_ms: u64) {
+    if let Some(live) = self.open_streams.get_mut(stream_id) {
+      live.fin_written_at_ms.get_or_insert(now_ms);
+    }
   }
 
   /// A forwarding stream ended, by finishing, being reset or being stopped by
@@ -337,11 +351,33 @@ impl SwitchingSetManager {
 
   /// The live streams of every set that still exists, as the algorithms see
   /// them, with ages measured against `now_ms`.
-  pub fn stream_table(&self, now_ms: u64) -> Vec<StreamSnapshot> {
+  ///
+  /// A stream that wrote its FIN less than `min_rtt_ms` ago is omitted while
+  /// the set has fewer than three open streams. Its FIN-ACK tail is the normal
+  /// handoff overlap, not queue. The guard keeps a real backlog visible: with
+  /// three streams open, nothing is hidden.
+  pub fn stream_table(&self, now_ms: u64, min_rtt_ms: u64) -> Vec<StreamSnapshot> {
+    let mut all_open: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    for stream in self.open_streams.values() {
+      if self.sets.contains_key(&stream.set_id) {
+        *all_open.entry(stream.set_id).or_default() += 1;
+      }
+    }
     let mut table: Vec<StreamSnapshot> = self
       .open_streams
       .values()
       .filter(|stream| self.sets.contains_key(&stream.set_id))
+      .filter(|stream| {
+        // A stream that wrote its FIN less than one path minimum RTT ago is
+        // still the healthy handoff tail, not queue: the previous group has
+        // finished and the next one is starting. Never hide the last two
+        // streams: a three-stream pipeline is already real backlog.
+        let set_open = all_open.get(&stream.set_id).copied().unwrap_or(0);
+        !(set_open < 3
+          && stream
+            .fin_written_at_ms
+            .is_some_and(|fin| now_ms.saturating_sub(fin) < min_rtt_ms))
+      })
       .map(|stream| StreamSnapshot {
         set_id: stream.set_id,
         relay_track_id: stream.relay_track_id,
@@ -1051,7 +1087,7 @@ mod tests {
     manager.note_stream_opened(&first, 1000);
     manager.note_stream_opened(&second, 1100);
 
-    let table = manager.stream_table(1500);
+    let table = manager.stream_table(1500, 0);
     assert_eq!(table.len(), 2);
     // Oldest first, and the age is how long the stream has been open rather
     // than the moment it opened: the algorithms compare ages, and the host's
@@ -1067,14 +1103,14 @@ mod tests {
     assert_eq!(table[0].relay_track_id, 42);
 
     manager.note_stream_closed(&first);
-    assert_eq!(manager.stream_table(1600).len(), 1);
+    assert_eq!(manager.stream_table(1600, 0).len(), 1);
     // Closing twice is what a stream that finished and was then reset looks
     // like from two paths; it cannot invent a negative stream.
     manager.note_stream_closed(&first);
-    assert_eq!(manager.stream_table(1600).len(), 1);
+    assert_eq!(manager.stream_table(1600, 0).len(), 1);
 
     manager.note_stream_closed(&second);
-    assert!(manager.stream_table(1600).is_empty());
+    assert!(manager.stream_table(1600, 0).is_empty());
   }
 
   #[test]
@@ -1082,7 +1118,7 @@ mod tests {
     let mut manager = SwitchingSetManager::new();
     let stream = StreamId::new_subgroup(99, 1, Some(0));
     manager.note_stream_opened(&stream, 0);
-    assert!(manager.stream_table(1000).is_empty());
+    assert!(manager.stream_table(1000, 0).is_empty());
   }
 
   #[test]
@@ -1094,14 +1130,14 @@ mod tests {
     assign(&mut manager, &track, 42, 7, 100);
     let stream = StreamId::new_subgroup(42, 1, Some(0));
     manager.note_stream_opened(&stream, 0);
-    assert_eq!(manager.stream_table(0).len(), 1);
+    assert_eq!(manager.stream_table(0, 0).len(), 1);
 
     manager.remove(&track);
-    assert!(manager.stream_table(0).is_empty());
+    assert!(manager.stream_table(0, 0).is_empty());
 
     assign(&mut manager, &track, 42, 7, 100);
     assert!(
-      manager.stream_table(0).is_empty(),
+      manager.stream_table(0, 0).is_empty(),
       "a reused set id starts with the depth it actually has"
     );
   }
@@ -1254,7 +1290,7 @@ mod tests {
     let first = StreamId::new_subgroup(42, 3, Some(0));
     manager.note_stream_opened(&first, 1000);
     assert!(
-      !manager.stream_table(1100)[0].resent,
+      !manager.stream_table(1100, 0)[0].resent,
       "an ordinary delivery is not a re-send"
     );
     manager.note_stream_closed(&first);
@@ -1263,7 +1299,7 @@ mod tests {
     let again = StreamId::new_subgroup(42, 3, Some(1));
     manager.note_stream_opened(&again, 2000);
     assert!(
-      manager.stream_table(2100)[0].resent,
+      manager.stream_table(2100, 0)[0].resent,
       "a stream opened for an overtaken group re-sends media"
     );
 
@@ -1271,7 +1307,7 @@ mod tests {
     let third = StreamId::new_subgroup(42, 4, Some(0));
     manager.note_stream_opened(&third, 3000);
     assert!(
-      !manager.stream_table(3100)[0].resent,
+      !manager.stream_table(3100, 0)[0].resent,
       "the next group is new media, not a re-send"
     );
   }
@@ -1306,7 +1342,7 @@ mod tests {
     let resent = StreamId::new_subgroup(1, 5, Some(0));
     manager.note_stream_opened(&resent, 2000);
     assert!(
-      manager.stream_table(2100)[0].resent,
+      manager.stream_table(2100, 0)[0].resent,
       "the re-send's stream is reported as a re-send"
     );
 
@@ -1349,5 +1385,38 @@ mod tests {
     manager.note_stream_opened(&stream, 1000);
     manager.note_stream_closed(&stream);
     assert_eq!(manager.resent_deadline_ms(7, 3), None);
+  }
+
+  #[test]
+  fn fin_grace_hides_a_recent_tail_but_never_the_last_two_streams() {
+    let mut manager = SwitchingSetManager::new();
+    let track = make_track("ns", "t");
+    assign(&mut manager, &track, 42, 7, 100);
+    let first = StreamId::new_subgroup(42, 1, Some(0));
+    let second = StreamId::new_subgroup(42, 2, Some(0));
+
+    manager.note_stream_opened(&first, 1_000);
+    manager.note_stream_opened(&second, 1_100);
+    manager.note_stream_fin_written(&first, 1_200);
+
+    assert_eq!(
+      manager.stream_table(1_250, 100).len(),
+      1,
+      "the recent FIN of a two-stream handoff is still the tail, not depth"
+    );
+    assert_eq!(
+      manager.stream_table(1_350, 100).len(),
+      2,
+      "once the FIN is older than the path minimum it counts again"
+    );
+
+    let third = StreamId::new_subgroup(42, 3, Some(0));
+    manager.note_stream_opened(&third, 1_300);
+    manager.note_stream_fin_written(&second, 1_350);
+    assert_eq!(
+      manager.stream_table(1_400, 200).len(),
+      3,
+      "three open streams are already backlog; do not hide any"
+    );
   }
 }
